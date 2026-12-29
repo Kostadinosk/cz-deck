@@ -45,6 +45,7 @@ fun DeviceScreen(model: DeckModel) {
                 }
             }
             Button({ editing = Profile(host = "cardputerzero.local") }, Modifier.fillMaxWidth()) { Text("Add a device") }
+            NearbySection(model) { editing = it }
         } else {
             val s = model.stats
             Row(verticalAlignment = Alignment.CenterVertically) {
