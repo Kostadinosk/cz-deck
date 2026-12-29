@@ -7,9 +7,13 @@ import com.jcraft.jsch.HostKeyRepository
 import com.jcraft.jsch.JSch
 import com.jcraft.jsch.JSchException
 import com.jcraft.jsch.Session
+import com.jcraft.jsch.SftpProgressMonitor
 import com.jcraft.jsch.SocketFactory
 import com.jcraft.jsch.UserInfo
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.runInterruptible
 import java.io.ByteArrayOutputStream
 import java.io.Closeable
@@ -34,7 +38,9 @@ interface SshSession : Closeable {
     /** [stdin] is written before returning; the pipe stays open afterwards. */
     suspend fun start(command: String, stdin: ByteArray? = null): RemoteProcess
     suspend fun list(path: String): List<RemoteFile>
-    suspend fun download(path: String, sink: OutputStream)
+    suspend fun stat(path: String): RemoteFile
+    /** Appends [path] from byte [offset] to [sink]. [onProgress] gets the total bytes held so far. */
+    suspend fun download(path: String, sink: OutputStream, offset: Long = 0, onProgress: (Long) -> Unit = {})
     suspend fun upload(source: InputStream, path: String)
     suspend fun makeDir(path: String)
     suspend fun delete(path: String, isDir: Boolean)
@@ -173,7 +179,33 @@ class JschSession private constructor(private val session: Session) : SshSession
     // Names are passed through SFTP's glob matcher, so escape its metacharacters.
     private fun literal(path: String) = path.replace("\\", "\\\\").replace("*", "\\*").replace("?", "\\?")
 
-    override suspend fun download(path: String, sink: OutputStream) = sftp { it.get(literal(path), sink) }
+    override suspend fun stat(path: String): RemoteFile = sftp {
+        val a = it.stat(literal(path))
+        RemoteFile(path.substringAfterLast('/'), a.isDir, a.size, a.mTime.toLong())
+    }
+
+    override suspend fun download(path: String, sink: OutputStream, offset: Long, onProgress: (Long) -> Unit) {
+        val job = currentCoroutineContext().job
+        try {
+            sftp { channel ->
+                var done = offset
+                val monitor = object : SftpProgressMonitor {
+                    override fun init(op: Int, src: String?, dest: String?, max: Long) = Unit
+                    override fun count(count: Long): Boolean {
+                        done += count
+                        onProgress(done)
+                        return job.isActive // false stops the transfer
+                    }
+                    override fun end() = Unit
+                }
+                channel.get(literal(path), sink, monitor, ChannelSftp.RESUME, offset)
+            }
+        } catch (e: Exception) {
+            job.ensureActive() // Interrupting a cancelled transfer surfaces as an I/O error.
+            throw e
+        }
+        job.ensureActive()
+    }
     override suspend fun upload(source: InputStream, path: String) = sftp { it.put(source, literal(path)) }
     override suspend fun makeDir(path: String) = sftp { it.mkdir(path) }
     override suspend fun delete(path: String, isDir: Boolean) = sftp { if (isDir) it.rmdir(literal(path)) else it.rm(literal(path)) }

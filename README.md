@@ -6,7 +6,8 @@ An Android companion app for the M5Stack Cardputer Zero. It is an independent co
 
 - **Device:** battery, SD card, memory, system info, reboot and shut down.
 - **Apps:** the official store catalog with search, share codes, categories, batch install, update and remove. Every change is simulated first, and extra removals or less than 512 MB of free space need your confirmation.
-- **Files:** browse, upload, download, delete and create folders.
+- **Files:** browse, upload, download, delete and create folders. A cut-off or paused download resumes where it stopped, even after restarting the app, and is checked against the device's SHA-256.
+- **Resume during installs:** `apt` on the device continues a cut-off package download, on retry or when you install again. Uploads do not resume.
 - **Tools:** remote screen and keyboard, `.deb` sideload, app list backup and restore.
 
 ## Connecting

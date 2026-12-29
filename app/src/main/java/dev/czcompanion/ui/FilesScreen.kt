@@ -45,6 +45,25 @@ fun FilesScreen(model: DeckModel) {
             IconButton({ folder = "" }) { Icon(Icons.Default.CreateNewFolder, "New folder") }
             IconButton({ pick.launch(arrayOf("*/*")) }) { Icon(Icons.Default.UploadFile, "Upload") }
         }
+        model.transfer?.let { t ->
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("${t.name} · ${formatBytes(t.done)} of ${formatBytes(t.total)}", Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    TextButton({ model.pause() }) { Text("Pause") }
+                }
+                LinearProgressIndicator({ if (t.total > 0) t.done.toFloat() / t.total else 0f }, Modifier.fillMaxWidth())
+            }
+        }
+        val unfinished = model.downloads.filter { it.deviceId == model.connection?.profile?.id && it.id != model.transfer?.id }
+        if (unfinished.isNotEmpty()) SectionCard("Unfinished downloads", Modifier.padding(horizontal = 8.dp)) {
+            unfinished.forEach { d ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(d.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    TextButton({ model.resume(d) }, enabled = model.transfer == null) { Text("Resume") }
+                    TextButton({ model.discard(d) }) { Text("Discard") }
+                }
+            }
+        }
         LazyColumn {
             items(model.files, key = { it.name }) { f ->
                 ListItem(

@@ -1,6 +1,8 @@
 package dev.czcompanion.ui
 
 import android.app.Application
+import android.content.Intent
+import android.provider.DocumentsContract
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.compose.runtime.getValue
@@ -22,11 +24,14 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.net.URL
+import java.util.UUID
 import kotlin.concurrent.thread
 
 enum class Tab(val label: String) { DEVICE("Device"), APPS("Apps"), FILES("Files"), TOOLS("Tools") }
 
 data class JobView(val title: String, val log: String, val state: JobState, val exitCode: Int?)
+
+data class Transfer(val id: String, val name: String, val done: Long, val total: Long)
 
 class Connection(val profile: Profile, val ssh: SshSession, val sudo: Sudo, val jobs: JobRunner)
 
@@ -72,6 +77,13 @@ class DeckModel(app: Application) : AndroidViewModel(app) {
 
     var remoteOpen by mutableStateOf(false)
 
+    private val downloadStore = DownloadStore(File(context.filesDir, "downloads"))
+    var downloads by mutableStateOf(downloadStore.all())
+        private set
+    var transfer by mutableStateOf<Transfer?>(null)
+        private set
+    private var transferJob: Job? = null
+
     init {
         JschSession.useBouncyCastle()
         loadCatalog(refresh = true)
@@ -105,6 +117,7 @@ class DeckModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun deleteProfile(p: Profile) {
+        downloads.filter { it.deviceId == p.id }.forEach(::discard)
         profiles = profiles.filter { it.id != p.id }
         store.save(profiles)
     }
@@ -162,6 +175,7 @@ class DeckModel(app: Application) : AndroidViewModel(app) {
     fun disconnect() {
         poller?.cancel()
         jobFollower?.cancel()
+        transferJob?.cancel() // Keeps the partial file for later.
         connection?.ssh?.let(::closeInBackground)
         connection = null
         stats = DeviceStats()
@@ -290,10 +304,60 @@ class DeckModel(app: Application) : AndroidViewModel(app) {
 
     fun child(name: String) = path.trimEnd('/') + "/" + name
 
-    fun download(name: String, target: Uri) = task("Downloading $name…") {
-        val out = context.contentResolver.openOutputStream(target) ?: error("Can't write that file")
-        out.use { connected().ssh.download(child(name), it) }
-        message = "Saved $name"
+    fun download(name: String, target: Uri) = task("Starting download…") {
+        val c = connected()
+        val remote = child(name)
+        val info = c.ssh.stat(remote)
+        // Keeps permission to write the chosen file if the app restarts before we finish.
+        runCatching { context.contentResolver.takePersistableUriPermission(target, Intent.FLAG_GRANT_WRITE_URI_PERMISSION) }
+        val download = Download(UUID.randomUUID().toString(), c.profile.id, remote, name, info.size, info.modifiedSeconds, target.toString())
+        downloadStore.put(download)
+        downloads = downloadStore.all()
+        resume(download)
+    }
+
+    fun resume(download: Download) {
+        val c = connection ?: return
+        if (transferJob?.isCompleted == false) {
+            message = "Another download is running. ${download.name} is saved under Unfinished downloads."
+            return
+        }
+        transfer = Transfer(download.id, download.name, downloadStore.part(download.id).length(), download.size)
+        transferJob = viewModelScope.launch {
+            try {
+                val file = c.ssh.resumeDownload(downloadStore, download) { done, total -> transfer = Transfer(download.id, download.name, done, total) }
+                withContext(Dispatchers.IO) {
+                    val out = context.contentResolver.openOutputStream(Uri.parse(download.target), "wt") ?: error("Can't write the chosen file")
+                    out.use { sink -> file.inputStream().use { it.copyTo(sink) } }
+                }
+                downloadStore.remove(download.id)
+                message = "Saved ${download.name}"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                message = "${download.name} stopped: ${e.message}\nWhat arrived is kept. Resume it from the Files tab."
+            } finally {
+                transfer = null
+                downloads = downloadStore.all()
+            }
+        }
+    }
+
+    fun pause() {
+        transferJob?.cancel()
+    }
+
+    fun discard(download: Download) {
+        if (transfer?.id == download.id) pause()
+        downloadStore.remove(download.id)
+        // Remove the placeholder made when the download started, but never a file with content:
+        // the user may have picked an existing one to overwrite.
+        runCatching {
+            val target = Uri.parse(download.target)
+            val empty = context.contentResolver.openFileDescriptor(target, "r")?.use { it.statSize == 0L }
+            if (empty == true) DocumentsContract.deleteDocument(context.contentResolver, target)
+        }
+        downloads = downloadStore.all()
     }
 
     private fun displayName(uri: Uri): String {

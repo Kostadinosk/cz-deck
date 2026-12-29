@@ -4,6 +4,9 @@ import dev.czcompanion.core.*
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
+import java.io.File
+import java.io.FileOutputStream
+import java.security.MessageDigest
 
 class SudoException(message: String) : Exception(message)
 
@@ -76,4 +79,45 @@ suspend fun SshSession.plan(request: Request): Plan {
     val wanted = simulation.installs.map { shq("${it.name}=${it.newVersion}") }
     val sizes = if (wanted.isEmpty()) emptyMap() else parseShow(exec("LC_ALL=C apt-cache show -- " + wanted.joinToString(" ")).stdout)
     return buildPlan(request, simulation, sizes, installedPackages(), stats().diskFree)
+}
+
+/**
+ * Fetches [download] into its partial file, continuing from whatever is already there, and returns
+ * that file once it is complete and matches the device's checksum. Cancelling keeps the bytes.
+ */
+suspend fun SshSession.resumeDownload(store: DownloadStore, download: Download, onProgress: (done: Long, total: Long) -> Unit): File {
+    val now = stat(download.remotePath)
+    check(!now.isDir) { "${download.name} is a folder" }
+    val part = store.part(download.id)
+    // A source that changed since we started can't be continued.
+    if (now.size != download.size || now.modifiedSeconds != download.modified || part.length() > now.size) {
+        part.delete()
+        store.put(download.copy(size = now.size, modified = now.modifiedSeconds))
+    }
+    part.parentFile?.mkdirs()
+    part.createNewFile()
+    val have = part.length()
+    onProgress(have, now.size)
+    if (have < now.size) FileOutputStream(part, true).use { out -> download(download.remotePath, out, have) { onProgress(it, now.size) } }
+
+    val sum = exec("sha256sum -- ${shq(download.remotePath)}")
+    check(sum.exit == 0) { sum.stderr.ifBlank { "Can't checksum ${download.name}" } }
+    if (part.length() != now.size || sum.stdout.trimStart('\\').substringBefore(' ') != sha256(part)) {
+        part.delete()
+        error("${download.name} did not match the device's copy, so it was discarded. Resume to download it again.")
+    }
+    return part
+}
+
+private fun sha256(file: File): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+    file.inputStream().use { input ->
+        val buffer = ByteArray(65536)
+        while (true) {
+            val n = input.read(buffer)
+            if (n < 0) break
+            digest.update(buffer, 0, n)
+        }
+    }
+    return digest.digest().joinToString("") { "%02x".format(it) }
 }
