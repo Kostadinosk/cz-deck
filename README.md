@@ -39,3 +39,8 @@ JDK 17 or newer and the Android SDK (platform 37.1).
 The release APK is signed with your local debug key. To install a build made on another machine over an older one, uninstall the app first, or set up your own signing key.
 
 `tests/test-device.sh` starts a throwaway SSH "device" for the integration tests. It creates a user with a known password and a sudo rule, so run it only in a disposable container. Without it those tests are skipped.
+
+## CZ Deck Link (on the Cardputer)
+
+`device-link/` is the program that runs on the Cardputer and gets it ready for this app. See [its README](device-link/README.md).
+Build: `bash device-link/packaging/build_deb.sh`. Tests: `cd device-link && python3 -B -m unittest discover -s tests`.
