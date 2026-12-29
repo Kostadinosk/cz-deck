@@ -29,8 +29,10 @@ interface RemoteProcess : Closeable {
 }
 
 interface SshSession : Closeable {
+    val isAlive: Boolean
     suspend fun exec(command: String, stdin: ByteArray? = null): ExecResult
-    fun start(command: String): RemoteProcess
+    /** [stdin] is written before returning; the pipe stays open afterwards. */
+    suspend fun start(command: String, stdin: ByteArray? = null): RemoteProcess
     suspend fun list(path: String): List<RemoteFile>
     suspend fun download(path: String, sink: OutputStream)
     suspend fun upload(source: InputStream, path: String)
@@ -96,7 +98,9 @@ class JschSession private constructor(private val session: Session) : SshSession
             session.setConfig("StrictHostKeyChecking", "yes")
             session.setConfig("PreferredAuthentications", "publickey,password")
             session.setConfig("MaxAuthTries", "2")
-            session.serverAliveInterval = 10_000
+            session.serverAliveInterval = 15_000
+            // The default of one missed reply drops slow Bluetooth links during large transfers.
+            session.serverAliveCountMax = 4
             socketFactory?.let { session.setSocketFactory(it) }
             try {
                 session.connect(timeoutMillis)
@@ -109,6 +113,8 @@ class JschSession private constructor(private val session: Session) : SshSession
             JschSession(session)
         }
     }
+
+    override val isAlive get() = session.isConnected
 
     override suspend fun exec(command: String, stdin: ByteArray?): ExecResult = runInterruptible(Dispatchers.IO) {
         val channel = session.openChannel("exec") as ChannelExec
@@ -129,13 +135,17 @@ class JschSession private constructor(private val session: Session) : SshSession
         }
     }
 
-    override fun start(command: String): RemoteProcess {
+    override suspend fun start(command: String, stdin: ByteArray?): RemoteProcess = runInterruptible(Dispatchers.IO) {
         val channel = session.openChannel("exec") as ChannelExec
         channel.setCommand(command)
         val out = channel.inputStream
         val input = channel.outputStream
         channel.connect(15_000)
-        return object : RemoteProcess {
+        stdin?.let {
+            input.write(it)
+            input.flush()
+        }
+        object : RemoteProcess {
             override val input = out
             override val output = input
             override fun close() = channel.disconnect()

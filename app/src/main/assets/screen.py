@@ -109,4 +109,8 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except BaseException as error:  # The phone only reads stdout, so report failures there.
+        print("Screen mirror error: %s" % error, flush=True)
+        sys.exit(1)

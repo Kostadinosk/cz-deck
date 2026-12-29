@@ -31,10 +31,7 @@ class Sudo(private val ssh: SshSession, private val password: String?) {
     /** Starts a long-lived root process; its stdin stays open for the caller. */
     suspend fun start(command: String): RemoteProcess {
         val (pw, sudo) = prefix()
-        val process = ssh.start("$sudo -- $command")
-        process.output.write(pw.toByteArray())
-        process.output.flush()
-        return process
+        return ssh.start("$sudo -- $command", pw.toByteArray())
     }
 }
 

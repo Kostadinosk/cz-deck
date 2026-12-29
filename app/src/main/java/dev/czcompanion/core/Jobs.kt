@@ -7,7 +7,7 @@ package dev.czcompanion.core
 const val JOB_DIR = "/var/lib/czcompanion"
 const val REPO_HOST = "cardputer-zero-repo.oss-cn-shenzhen.aliyuncs.com/packages"
 private const val REPO_FILE = "/etc/apt/sources.list.d/cardputerzero.list"
-private const val APT = "apt-get -y -o DPkg::Lock::Timeout=120 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold"
+private const val APT = "apt-get -y -o Dpkg::Use-Pty=0 -o DPkg::Lock::Timeout=120 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold"
 
 fun syncBody(): String = """
 grep -qs '$REPO_HOST' $REPO_FILE || printf 'deb [trusted=yes] https://$REPO_HOST stable main\n' > $REPO_FILE

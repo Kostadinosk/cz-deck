@@ -1,0 +1,40 @@
+# CZ Deck
+
+An Android companion app for the M5Stack Cardputer Zero. It is an independent community project, not made or endorsed by M5Stack.
+
+## What it does
+
+- **Device:** battery, SD card, memory, system info, reboot and shut down.
+- **Apps:** the official store catalog with search, share codes, categories, batch install, update and remove. Every change is simulated first, and extra removals or less than 512 MB of free space need your confirmation.
+- **Files:** browse, upload, download, delete and create folders.
+- **Tools:** remote screen and keyboard, `.deb` sideload, app list backup and restore.
+
+## Connecting
+
+| Method | Needed on the Cardputer |
+|---|---|
+| Wi-Fi | SSH enabled. Nothing else. |
+| Bluetooth | A bridge service. Connect over Wi-Fi once, run **Tools → Set up Bluetooth**, then pair in Android's Bluetooth settings within 3 minutes. |
+| USB cable | A USB network gadget. Run **Tools → Set up USB**, reboot, then plug into the right-hand USB-C port. |
+
+Installs need the Cardputer itself to have internet access, whichever method the phone uses.
+
+The sudo password is your login password unless you enter a different one.
+
+## Tested and not tested
+
+Tested in a Linux container and a software-emulated Android 14: SSH, host key pinning, install planning and detached jobs against real `apt`, the screen mirror protocol against a fake framebuffer, and the Bluetooth byte bridge over a local socket.
+
+**Not tested on hardware:** the Cardputer's screen and keyboard, Bluetooth pairing and connection, USB gadget mode, the Android 17 permission prompt, and mDNS discovery. Treat these as unproven until you have run them.
+
+## Build
+
+JDK 17 or newer and the Android SDK (platform 37.1).
+
+```
+./gradlew testDebugUnitTest assembleRelease
+```
+
+The release APK is signed with your local debug key. To install a build made on another machine over an older one, uninstall the app first, or set up your own signing key.
+
+`tests/test-device.sh` starts a throwaway SSH "device" for the integration tests. It creates a user with a known password and a sudo rule, so run it only in a disposable container. Without it those tests are skipped.

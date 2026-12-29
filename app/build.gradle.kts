@@ -13,6 +13,15 @@ android {
         versionCode = 1
         versionName = "0.1.0"
     }
+    buildTypes {
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            // Signed with the local debug key so the APK can be sideloaded. Use your own key to publish.
+            signingConfig = signingConfigs.getByName("debug")
+        }
+    }
     buildFeatures { compose = true }
     packaging { resources.excludes += setOf("META-INF/versions/**", "META-INF/*.md") }
     lint { abortOnError = true }
