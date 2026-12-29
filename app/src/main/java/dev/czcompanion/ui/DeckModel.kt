@@ -1,0 +1,448 @@
+package dev.czcompanion.ui
+
+import android.app.Application
+import android.content.Intent
+import android.provider.DocumentsContract
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import dev.czcompanion.core.*
+import dev.czcompanion.data.*
+import dev.czcompanion.net.bluetoothSockets
+import dev.czcompanion.net.usbSockets
+import dev.czcompanion.ssh.*
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.net.URL
+import java.util.UUID
+import kotlin.concurrent.thread
+
+enum class Tab(val label: String) { DEVICE("Device"), APPS("Apps"), FILES("Files"), TOOLS("Tools") }
+
+data class JobView(val title: String, val log: String, val state: JobState, val exitCode: Int?)
+
+data class Transfer(val id: String, val name: String, val done: Long, val total: Long)
+
+class Connection(val profile: Profile, val ssh: SshSession, val sudo: Sudo, val jobs: JobRunner)
+
+class DeckModel(app: Application) : AndroidViewModel(app) {
+    private val context = getApplication<Application>()
+    private val store = ProfileStore(context)
+
+    var tab by mutableStateOf(Tab.DEVICE)
+    var profiles by mutableStateOf(store.load())
+        private set
+    var connection by mutableStateOf<Connection?>(null)
+        private set
+    var busy by mutableStateOf<String?>(null)
+        private set
+    var message by mutableStateOf<String?>(null)
+    /** A host key waiting for the user's decision. */
+    var hostKeyPrompt by mutableStateOf<Pair<Profile, HostKeyException>?>(null)
+
+    var stats by mutableStateOf(DeviceStats())
+        private set
+    var installed by mutableStateOf(emptyMap<String, InstalledPackage>())
+        private set
+
+    var mirror by mutableStateOf(Mirror.GLOBAL)
+        private set
+    var apps by mutableStateOf(emptyList<StoreApp>())
+        private set
+    var catalogLoading by mutableStateOf(false)
+        private set
+    var selected by mutableStateOf(emptySet<String>())
+    var plan by mutableStateOf<Plan?>(null)
+
+    var job by mutableStateOf<JobView?>(null)
+        private set
+    var jobVisible by mutableStateOf(false)
+    private var jobFollower: Job? = null
+    private var poller: Job? = null
+
+    var path by mutableStateOf("")
+        private set
+    var files by mutableStateOf(emptyList<RemoteFile>())
+        private set
+
+    var remoteOpen by mutableStateOf(false)
+
+    private val downloadStore = DownloadStore(File(context.filesDir, "downloads"))
+    var downloads by mutableStateOf(downloadStore.all())
+        private set
+    var transfer by mutableStateOf<Transfer?>(null)
+        private set
+    private var transferJob: Job? = null
+
+    init {
+        JschSession.useBouncyCastle()
+        loadCatalog(refresh = true)
+    }
+
+    /** Runs [block] with a spinner and turns any failure into a message. */
+    private fun task(label: String, block: suspend () -> Unit) {
+        if (busy != null) return
+        busy = label
+        viewModelScope.launch {
+            try {
+                block()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                message = e.message ?: e.javaClass.simpleName
+                if (connection != null && e is com.jcraft.jsch.JSchException) disconnect()
+            } finally {
+                busy = null
+            }
+        }
+    }
+
+    private fun connected(): Connection = connection ?: error("Connect to your Cardputer first")
+
+    // Devices
+
+    fun saveProfile(p: Profile) {
+        profiles = profiles.filter { it.id != p.id } + p
+        store.save(profiles)
+    }
+
+    fun deleteProfile(p: Profile) {
+        downloads.filter { it.deviceId == p.id }.forEach(::discard)
+        profiles = profiles.filter { it.id != p.id }
+        store.save(profiles)
+    }
+
+    fun connect(p: Profile) = task("Connecting over ${p.transport.label}…") {
+        disconnect()
+        val factory = when (p.transport) {
+            Transport.WIFI -> null
+            Transport.USB -> usbSockets(context)
+            Transport.BLUETOOTH -> bluetoothSockets(context, p.bluetoothAddress)
+        }
+        val host = when (p.transport) {
+            Transport.WIFI -> p.host.trim()
+            Transport.USB -> USB_HOST
+            Transport.BLUETOOTH -> "cardputer"
+        }
+        val ssh = try {
+            JschSession.connect(
+                host, if (p.transport == Transport.WIFI) p.port else 22,
+                Credentials(p.user, p.password, p.privateKey, p.passphrase.ifEmpty { null }),
+                p.hostKey.ifEmpty { null }, factory,
+                timeoutMillis = if (p.transport == Transport.BLUETOOTH) 40_000 else 15_000,
+            )
+        } catch (e: HostKeyException) {
+            hostKeyPrompt = p to e
+            return@task
+        }
+        val sudo = Sudo(ssh, p.sudoPassword.ifEmpty { p.password })
+        val c = Connection(p, ssh, sudo, JobRunner(ssh, sudo))
+        connection = c
+        refresh(c)
+        path = ssh.home()
+        files = ssh.list(path)
+        // Reattach to work that kept running while the phone was away.
+        if (c.jobs.status().state == JobState.RUNNING) follow(c, "Running job")
+        poller = viewModelScope.launch {
+            while (isActive) {
+                delay(if (p.transport == Transport.BLUETOOTH) 30_000 else 10_000)
+                runCatching { stats = ssh.stats() }
+                if (!ssh.isAlive) {
+                    message = "Connection lost"
+                    disconnect()
+                }
+            }
+        }
+    }
+
+    fun trustHostKey(p: Profile, e: HostKeyException) {
+        hostKeyPrompt = null
+        val pinned = p.copy(hostKey = e.fingerprint)
+        saveProfile(pinned)
+        connect(pinned)
+    }
+
+    fun disconnect() {
+        poller?.cancel()
+        jobFollower?.cancel()
+        transferJob?.cancel() // Keeps the partial file for later.
+        connection?.ssh?.let(::closeInBackground)
+        connection = null
+        stats = DeviceStats()
+        installed = emptyMap()
+        files = emptyList()
+        job = null
+        jobVisible = false
+        remoteOpen = false
+    }
+
+    private suspend fun refresh(c: Connection) {
+        stats = c.ssh.stats()
+        installed = c.ssh.installedPackages()
+    }
+
+    fun refreshDevice() = task("Refreshing…") { refresh(connected()) }
+
+    fun power(reboot: Boolean) = task(if (reboot) "Rebooting…" else "Shutting down…") {
+        val c = connected()
+        val verb = if (reboot) "reboot" else "poweroff"
+        val r = c.sudo.script("nohup sh -c 'sleep 1; systemctl $verb' >/dev/null 2>&1 &\n")
+        check(r.exit == 0) { r.stderr.ifBlank { "The device refused to $verb" } }
+        disconnect()
+    }
+
+    // Catalog
+
+    private fun cacheFile(m: Mirror) = File(context.filesDir, "registry-${m.name}.json")
+
+    fun selectMirror(m: Mirror) {
+        mirror = m
+        apps = emptyList()
+        loadCatalog(refresh = true)
+    }
+
+    fun loadCatalog(refresh: Boolean) {
+        val m = mirror
+        catalogLoading = true
+        viewModelScope.launch {
+            try {
+                val cached = withContext(Dispatchers.IO) { runCatching { parseRegistry(cacheFile(m).readText()) }.getOrNull() }
+                if (cached != null && mirror == m) apps = cached
+                if (refresh || cached == null) {
+                    val fresh = withContext(Dispatchers.IO) {
+                        val conn = URL(m.url).openConnection().apply { connectTimeout = 15_000; readTimeout = 30_000 }
+                        val text = conn.getInputStream().use { it.readBytes() }.decodeToString()
+                        // Parse before saving, so a bad download never replaces a good cache.
+                        parseRegistry(text).also { cacheFile(m).writeText(text) }
+                    }
+                    if (mirror == m) apps = fresh
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                message = "Couldn't update the ${m.label} catalog: ${e.message}"
+            } finally {
+                catalogLoading = false
+            }
+        }
+    }
+
+    // Installing and removing
+
+    fun review(install: List<String>, remove: List<String>) = task("Asking the device what will change…") {
+        val request = Request(install, remove)
+        check(!request.isEmpty) { "Nothing to do" }
+        plan = connected().ssh.plan(request)
+    }
+
+    fun reviewSelection() {
+        val install = selected.filter { n -> apps.any { it.name == n && stateOf(it, installed) != AppState.INSTALLED } }
+        val remove = selected.filter { it !in install && it in installed }
+        review(install, remove)
+    }
+
+    /** Closes the review dialog and removes any package uploaded for it. */
+    fun cancelPlan() {
+        val uploaded = plan?.request?.debPaths.orEmpty()
+        plan = null
+        val ssh = connection?.ssh ?: return
+        if (uploaded.isNotEmpty()) viewModelScope.launch {
+            runCatching { uploaded.forEach { ssh.exec("rm -rf -- ${shq(it.substringBeforeLast('/'))}") } }
+        }
+    }
+
+    fun confirmPlan() {
+        val p = plan ?: return
+        plan = null
+        startJob("Installing changes", installBody(p))
+        selected = emptySet()
+    }
+
+    fun syncStore() = startJob("Syncing store index", syncBody())
+
+    private fun startJob(title: String, body: String) = task("Starting…") {
+        val c = connected()
+        c.jobs.start(body)
+        follow(c, title)
+    }
+
+    private fun follow(c: Connection, title: String) {
+        jobFollower?.cancel()
+        job = JobView(title, "", JobState.RUNNING, null)
+        jobVisible = true
+        jobFollower = viewModelScope.launch {
+            try {
+                c.jobs.follow().collect { s ->
+                    job = JobView(title, ((job?.log.orEmpty()) + s.newLog.replace(Regex("(?m)^\\(Reading database.*\\r?\n?"), "").replace("\r", "")).takeLast(20_000), s.state, s.exitCode)
+                }
+                refresh(c)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                message = "Lost contact. The job keeps running on the device; reconnect to see it. (${e.message})"
+                disconnect()
+            }
+        }
+    }
+
+    // Files
+
+    fun open(dir: String) = task("Opening…") {
+        files = connected().ssh.list(dir)
+        path = dir
+    }
+
+    fun child(name: String) = path.trimEnd('/') + "/" + name
+
+    fun download(name: String, target: Uri) = task("Starting download…") {
+        val c = connected()
+        val remote = child(name)
+        val info = c.ssh.stat(remote)
+        // Keeps permission to write the chosen file if the app restarts before we finish.
+        runCatching { context.contentResolver.takePersistableUriPermission(target, Intent.FLAG_GRANT_WRITE_URI_PERMISSION) }
+        val download = Download(UUID.randomUUID().toString(), c.profile.id, remote, name, info.size, info.modifiedSeconds, target.toString())
+        downloadStore.put(download)
+        downloads = downloadStore.all()
+        resume(download)
+    }
+
+    fun resume(download: Download) {
+        val c = connection ?: return
+        if (transferJob?.isCompleted == false) {
+            message = "Another download is running. ${download.name} is saved under Unfinished downloads."
+            return
+        }
+        transfer = Transfer(download.id, download.name, downloadStore.part(download.id).length(), download.size)
+        transferJob = viewModelScope.launch {
+            try {
+                val file = c.ssh.resumeDownload(downloadStore, download) { done, total -> transfer = Transfer(download.id, download.name, done, total) }
+                withContext(Dispatchers.IO) {
+                    val out = context.contentResolver.openOutputStream(Uri.parse(download.target), "wt") ?: error("Can't write the chosen file")
+                    out.use { sink -> file.inputStream().use { it.copyTo(sink) } }
+                }
+                downloadStore.remove(download.id)
+                message = "Saved ${download.name}"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                message = "${download.name} stopped: ${e.message}\nWhat arrived is kept. Resume it from the Files tab."
+            } finally {
+                transfer = null
+                downloads = downloadStore.all()
+            }
+        }
+    }
+
+    fun pause() {
+        transferJob?.cancel()
+    }
+
+    fun discard(download: Download) {
+        if (transfer?.id == download.id) pause()
+        downloadStore.remove(download.id)
+        // Remove the placeholder made when the download started, but never a file with content:
+        // the user may have picked an existing one to overwrite.
+        runCatching {
+            val target = Uri.parse(download.target)
+            val empty = context.contentResolver.openFileDescriptor(target, "r")?.use { it.statSize == 0L }
+            if (empty == true) DocumentsContract.deleteDocument(context.contentResolver, target)
+        }
+        downloads = downloadStore.all()
+    }
+
+    private fun displayName(uri: Uri): String {
+        val name = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+            if (it.moveToFirst()) it.getString(0) else null
+        } ?: uri.lastPathSegment ?: "upload"
+        return name.substringAfterLast('/').takeUnless { it.isBlank() || it == "." || it == ".." } ?: "upload"
+    }
+
+    fun upload(uri: Uri) = task("Uploading…") {
+        val c = connected()
+        val name = displayName(uri)
+        check(files.none { it.name == name }) { "$name already exists here" }
+        val input = context.contentResolver.openInputStream(uri) ?: error("Can't read that file")
+        input.use { c.ssh.upload(it, child(name)) }
+        files = c.ssh.list(path)
+    }
+
+    fun newFolder(name: String) = task("Creating folder…") {
+        require('/' !in name && name.isNotBlank()) { "Folder names can't contain /" }
+        connected().ssh.makeDir(child(name))
+        files = connected().ssh.list(path)
+    }
+
+    fun delete(file: RemoteFile) = task("Deleting…") {
+        connected().ssh.delete(child(file.name), file.isDir)
+        files = connected().ssh.list(path)
+    }
+
+    // Tools
+
+    fun sideload(uri: Uri) = task("Uploading package…") {
+        val c = connected()
+        check(displayName(uri).endsWith(".deb")) { "Choose a .deb file" }
+        // A private, randomly named folder that only this user (and apt as root) can reach.
+        val made = c.ssh.exec("umask 022; mktemp -d /tmp/czdeck.XXXXXXXX && true")
+        check(made.exit == 0) { made.stderr }
+        val dir = made.stdout.trim()
+        c.ssh.exec("chmod 755 ${shq(dir)}")
+        val target = "$dir/package.deb"
+        val input = context.contentResolver.openInputStream(uri) ?: error("Can't read that file")
+        input.use { c.ssh.upload(it, target) }
+        plan = c.ssh.plan(Request(debPaths = listOf(target)))
+    }
+
+    fun backup(target: Uri) = task("Saving app list…") {
+        connected()
+        check(apps.isNotEmpty()) { "Load the catalog first" }
+        val out = context.contentResolver.openOutputStream(target) ?: error("Can't write that file")
+        out.use { it.write(exportProfile(apps, installed).toByteArray()) }
+        message = "App list saved"
+    }
+
+    fun restore(source: Uri) {
+        val names = runCatching {
+            context.contentResolver.openInputStream(source)!!.use { parseProfile(it.readBytes().decodeToString()) }
+        }.getOrElse { message = "Can't read that file"; return }
+        val known = apps.associateBy { it.name }
+        val unknown = names.filter { it !in known }
+        val wanted = names.filter { n -> known[n]?.let { stateOf(it, installed) != AppState.INSTALLED } == true }
+        if (wanted.isEmpty()) message = "Nothing to restore" + if (unknown.isEmpty()) "" else "; ${unknown.size} not in the store"
+        else {
+            if (unknown.isNotEmpty()) message = "Not in the store: ${unknown.joinToString()}"
+            review(wanted, emptyList())
+        }
+    }
+
+    private fun asset(name: String) = context.assets.open(name).use { it.readBytes().decodeToString() }
+
+    fun setUpBluetooth() = startJob("Setting up Bluetooth", asset("setup_bt.sh").replace("@BRIDGE@", asset("bt_bridge.py")))
+    fun removeBluetooth() = startJob("Removing Bluetooth bridge", asset("remove_bt.sh"))
+    fun allowPairing() = startJob(
+        "Allowing Bluetooth pairing",
+        ": > /run/czdeck-bt-pair && systemctl restart czdeck-bt.service && echo 'Pair your phone within 3 minutes.'",
+    )
+    fun setUpUsb() = startJob("Setting up USB", asset("setup_usb.sh"))
+    fun removeUsb() = startJob("Removing USB mode", asset("remove_usb.sh"))
+
+    /** Starts the screen mirror helper on the device. The caller closes it. */
+    suspend fun startScreen(): RemoteProcess = connected().sudo.start("python3 -u -c ${shq(asset("screen.py"))}")
+
+    // Closing sends a packet, which Android forbids on the main thread.
+    private fun closeInBackground(ssh: SshSession) = thread { ssh.close() }
+
+    override fun onCleared() {
+        connection?.ssh?.let(::closeInBackground)
+    }
+}
