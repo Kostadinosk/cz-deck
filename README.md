@@ -42,9 +42,12 @@ The release APK is signed with your local debug key. To install a build made on 
 
 ## CZ Deck Link (on the Cardputer)
 
-`device-link/` is the program that runs on the Cardputer and gets it ready for this app. See [its README](device-link/README.md).
-Build: `bash device-link/packaging/build_deb.sh`. Tests: `cd device-link && python3 -B -m unittest discover -s tests`.
+CZ Deck Link is the program that runs on the Cardputer and gets it ready for this app. It lives in its own repository, `cz-deck-link`.
 
 ## Finding your Cardputer
 
 The first screen searches by itself and lists what it finds under **Nearby**. Over Wi-Fi it needs the Cardputer to announce itself: open CZ Deck Link there and press `s`. For a Bluetooth device you have not paired, press `p` in CZ Deck Link, then tap it in the list.
+
+## Licence
+
+Copyright (C) 2026 Konstantinos Kourtis. All rights reserved.
