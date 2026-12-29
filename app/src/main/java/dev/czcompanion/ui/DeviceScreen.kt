@@ -24,7 +24,7 @@ import dev.czcompanion.data.Profile
 import dev.czcompanion.data.Transport
 import dev.czcompanion.net.Discovery
 import dev.czcompanion.net.Found
-import dev.czcompanion.net.pairedDevices
+import dev.czcompanion.net.pairedCardputers
 
 @Composable
 fun DeviceScreen(model: DeckModel) {
@@ -172,7 +172,7 @@ private fun ProfileDialog(model: DeckModel, initial: Profile, onClose: () -> Uni
                     Transport.BLUETOOTH -> {
                         Text("First connect over Wi-Fi once and run Tools → Set up Bluetooth, then pair in your phone's Bluetooth settings.")
                         if (!bluetoothAllowed) Button({ askBluetooth.launch(Manifest.permission.BLUETOOTH_CONNECT) }) { Text("Allow Bluetooth") }
-                        else pairedDevices(context).forEach { d ->
+                        else pairedCardputers(context).forEach { d ->
                             @Suppress("MissingPermission")
                             val label = d.name ?: d.address
                             FilterChip(p.bluetoothAddress == d.address, { p = p.copy(bluetoothAddress = d.address) }, { Text(label) })

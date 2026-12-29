@@ -8,24 +8,23 @@ class NearbyTest {
     private fun wifi(name: String, host: String) = Nearby(name, host, Link.WIFI)
     private fun bt(name: String, mac: String, paired: Boolean = false) = Nearby(name, mac, Link.BLUETOOTH, paired = paired)
 
-    @Test fun cardputersComeFirstAndRepeatsAreMerged() {
+    @Test fun repeatsAreMerged() {
         var list = emptyList<Nearby>()
-        list = addNearby(list, wifi("nas", "192.168.1.9"))
         list = addNearby(list, wifi("Cardputer Zero (cz)", "192.168.1.5"))
         list = addNearby(list, wifi("Cardputer Zero (cz)", "192.168.1.5"))
         list = addNearby(list, bt("cardputerzero", "AA:BB", paired = false))
         list = addNearby(list, bt("cardputerzero", "AA:BB", paired = true))
-        assertEquals(listOf("192.168.1.5", "AA:BB", "192.168.1.9"), list.map { it.address })
+        assertEquals(listOf("192.168.1.5", "AA:BB"), list.map { it.address })
         assertTrue(list[1].paired)
     }
 
-    @Test fun headphonesAndPhonesAreNotOffered() {
-        val computer = 0x0100; val phone = 0x0200; val audio = 0x0400; val uncategorized = 0x1F00
-        assertTrue(mightBeCardputer("raspberrypi", computer))
-        assertTrue(mightBeCardputer("unknown box", uncategorized))
-        assertTrue(mightBeCardputer("My Cardputer", audio))
-        assertFalse(mightBeCardputer("WH-1000XM5", audio))
-        assertFalse(mightBeCardputer("Pixel 9", phone))
+    @Test fun onlyCardputersAreOffered() {
+        assertTrue(isCardputer("Cardputer Zero (workbench)"))
+        assertTrue(isCardputer("cardputerzero"))
+        assertTrue(isCardputer("workbench", listOf("7A1C3B52-9F0E-4D6A-8B2E-5C0D1E2F3A4B")))
+        assertFalse(isCardputer("raspberrypi"))
+        assertFalse(isCardputer("nas"))
+        assertFalse(isCardputer("WH-1000XM5", listOf("0000110b-0000-1000-8000-00805f9b34fb")))
     }
 
     @Test fun aSavedDeviceIsRecognisedByAddressOrHostName() {

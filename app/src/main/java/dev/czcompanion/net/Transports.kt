@@ -16,7 +16,8 @@ import android.os.Build
 import com.jcraft.jsch.SocketFactory
 import dev.czcompanion.core.Link
 import dev.czcompanion.core.Nearby
-import dev.czcompanion.core.mightBeCardputer
+import dev.czcompanion.core.isCardputer
+import dev.czcompanion.core.BRIDGE_UUID
 import dev.czcompanion.data.USB_HOST
 import java.io.InputStream
 import java.io.OutputStream
@@ -24,8 +25,7 @@ import java.net.InetSocketAddress
 import java.net.Socket
 import java.util.UUID
 
-/** Must match UUID in assets/bt_bridge.py. */
-private val BRIDGE_UUID: UUID = UUID.fromString("7a1c3b52-9f0e-4d6a-8b2e-5c0d1e2f3a4b")
+private val BRIDGE: UUID = UUID.fromString(BRIDGE_UUID)
 
 private abstract class Factory : SocketFactory {
     override fun getInputStream(socket: Socket): InputStream = socket.getInputStream()
@@ -42,8 +42,11 @@ private class RadioSocket(private val radio: BluetoothSocket) : Socket() {
 }
 
 @SuppressLint("MissingPermission") // The UI requests BLUETOOTH_CONNECT before calling.
-fun pairedDevices(context: Context): List<BluetoothDevice> =
-    context.getSystemService(BluetoothManager::class.java)?.adapter?.bondedDevices?.sortedBy { it.name }.orEmpty()
+fun pairedCardputers(context: Context): List<BluetoothDevice> =
+    context.getSystemService(BluetoothManager::class.java)?.adapter?.bondedDevices?.filter { it.isCardputer() }?.sortedBy { it.name }.orEmpty()
+
+@SuppressLint("MissingPermission")
+private fun BluetoothDevice.isCardputer() = isCardputer(name.orEmpty(), uuids?.map { it.uuid.toString() }.orEmpty())
 
 @SuppressLint("MissingPermission")
 fun bluetoothSockets(context: Context, address: String): SocketFactory {
@@ -51,7 +54,7 @@ fun bluetoothSockets(context: Context, address: String): SocketFactory {
     check(adapter.isEnabled) { "Turn Bluetooth on first" }
     return object : Factory() {
         override fun createSocket(host: String, port: Int): Socket {
-            val radio = adapter.getRemoteDevice(address).createRfcommSocketToServiceRecord(BRIDGE_UUID)
+            val radio = adapter.getRemoteDevice(address).createRfcommSocketToServiceRecord(BRIDGE)
             runCatching { adapter.cancelDiscovery() }
             try {
                 radio.connect()
@@ -80,7 +83,7 @@ fun usbSockets(context: Context): SocketFactory {
 
 data class Found(val name: String, val host: String, val port: Int)
 
-/** mDNS search for SSH servers on the local network. */
+/** mDNS search for Cardputers that offer SSH on the local network. */
 class Discovery(context: Context, private val onFound: (Found) -> Unit) {
     private val nsd = context.getSystemService(NsdManager::class.java)
     private var listener: NsdManager.DiscoveryListener? = null
@@ -98,7 +101,7 @@ class Discovery(context: Context, private val onFound: (Found) -> Unit) {
             override fun onResolveFailed(info: NsdServiceInfo, code: Int) = done()
             override fun onServiceResolved(info: NsdServiceInfo) {
                 @Suppress("DEPRECATION")
-                info.host?.hostAddress?.let { onFound(Found(info.serviceName, it, info.port)) }
+                info.host?.hostAddress?.takeIf { isCardputer(info.serviceName) }?.let { onFound(Found(info.serviceName, it, info.port)) }
                 done()
             }
         })
@@ -142,7 +145,7 @@ class BluetoothSearch(private val context: Context, private val onFound: (Nearby
 
     private fun report(device: BluetoothDevice) {
         val name = device.name ?: return
-        if (mightBeCardputer(name, device.bluetoothClass?.majorDeviceClass ?: 0x1F00)) {
+        if (device.isCardputer()) {
             onFound(Nearby(name, device.address, Link.BLUETOOTH, paired = device.bondState == BluetoothDevice.BOND_BONDED))
         }
     }
