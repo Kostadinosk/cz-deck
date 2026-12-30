@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="docs/icon.png" width="96" alt="CZ Deck icon">
+
 # CZ Deck
 
 **Manage your M5Stack Cardputer Zero from your Android phone, over Wi-Fi, Bluetooth or USB.**
@@ -21,9 +23,19 @@
 
 An independent community project, not made or endorsed by M5Stack.
 
+## Screenshots
+
+<p align="center">
+<img src="docs/screenshots/apps.png" width="260" alt="Apps tab with ten apps selected">
+<img src="docs/screenshots/device.png" width="260" alt="Device tab with storage and system information">
+<img src="docs/screenshots/review.png" width="260" alt="Review of changes before installing">
+</p>
+
+<p align="center"><sub>Taken on an Android emulator connected to a Linux test computer, not a real Cardputer.</sub></p>
+
 ## Contents
 
-[Features](#what-it-does) · [Install](#install) · [Connecting](#connecting) · [Finding your Cardputer](#finding-your-cardputer) · [Testing status](#tested-and-not-tested) · [Build](#build)
+[Screenshots](#screenshots) · [Features](#what-it-does) · [Install](#install) · [Connecting](#connecting) · [Finding your Cardputer](#finding-your-cardputer) · [Testing status](#tested-and-not-tested) · [Build](#build)
 
 ## What it does
 
