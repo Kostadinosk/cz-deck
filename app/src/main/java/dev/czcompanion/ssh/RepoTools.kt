@@ -57,7 +57,7 @@ suspend fun Sudo.addRepo(ssh: SshSession, repo: Repo) {
 
 suspend fun Sudo.removeRepo(ssh: SshSession, name: String) = batchStore(ssh, "--remove-repo ${shq(name)}")
 
-private const val STORE_DEB = "cz-batch-store_2.4.0_arm64.deb"
+private const val STORE_DEB = "cz-batch-store_1.0_arm64.deb"
 private const val STORE_URL = "https://raw.githubusercontent.com/Kostadinosk/cz-batch-store/main/dist/$STORE_DEB"
 
 /** Downloads the published package and installs it only if it is the exact file this app expects. */
