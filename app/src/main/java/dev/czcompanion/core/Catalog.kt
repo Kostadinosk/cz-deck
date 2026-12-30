@@ -96,6 +96,10 @@ fun filterApps(
     }
 }
 
+/** [selected] plus the next [size] of [available] that are not in it yet. */
+fun nextBatch(available: List<String>, selected: Set<String>, size: Int = 10): Set<String> =
+    selected + available.filterNot { it in selected }.take(size)
+
 /** Same plain-text profile format as cz-batch-store: one package per line, "#" comments. */
 fun exportProfile(apps: List<StoreApp>, installed: Map<String, InstalledPackage>): String =
     "# Cardputer Zero Store App Profile\n" +

@@ -106,7 +106,7 @@ class JschSession private constructor(private val session: Session) : SshSession
             session.setConfig("MaxAuthTries", "2")
             session.serverAliveInterval = 15_000
             // The default of one missed reply drops slow Bluetooth links during large transfers.
-            session.serverAliveCountMax = 4
+            session.serverAliveCountMax = 8
             socketFactory?.let { session.setSocketFactory(it) }
             try {
                 session.connect(timeoutMillis)

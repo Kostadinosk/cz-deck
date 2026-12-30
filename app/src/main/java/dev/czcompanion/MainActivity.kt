@@ -22,6 +22,11 @@ class MainActivity : ComponentActivity() {
         if (!granted) model.message = "Without local network access, Wi-Fi and USB connections are blocked. You can allow it in Android's app settings."
     }
 
+    override fun onResume() {
+        super.onResume()
+        model.checkConnection()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         val bars = SystemBarStyle.dark(Color.TRANSPARENT)
         enableEdgeToEdge(statusBarStyle = bars, navigationBarStyle = bars)

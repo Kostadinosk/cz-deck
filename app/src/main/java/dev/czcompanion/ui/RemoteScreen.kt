@@ -43,7 +43,8 @@ fun RemoteScreen(model: DeckModel) {
     }
     BackHandler { model.remoteOpen = false }
 
-    LaunchedEffect(Unit) {
+    // Restarts the mirror after a reconnect.
+    LaunchedEffect(model.connection) {
         try {
             val process = model.startScreen()
             val writer = launch(Dispatchers.IO) {

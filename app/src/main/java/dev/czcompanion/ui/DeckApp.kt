@@ -32,6 +32,10 @@ fun DeckApp(model: DeckModel) {
                 LinearProgressIndicator(Modifier.fillMaxWidth())
                 Text(it, Modifier.padding(horizontal = 16.dp, vertical = 4.dp), style = MaterialTheme.typography.bodySmall)
             }
+            if (model.reconnecting) {
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+                Text("Connection dropped. Reconnecting…", Modifier.padding(horizontal = 16.dp, vertical = 4.dp), style = MaterialTheme.typography.bodySmall)
+            }
             model.job?.takeIf { !model.jobVisible }?.let { job ->
                 TextButton({ model.jobVisible = true }, Modifier.fillMaxWidth()) {
                     Text("${job.title}: ${jobSummary(job)} · show log")

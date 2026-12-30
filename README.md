@@ -29,6 +29,8 @@ An independent community project, not made or endorsed by M5Stack.
 
 - **Device:** battery, SD card, memory, system info, reboot and shut down.
 - **Apps:** the official store catalog with search, share codes, categories, batch install, update and remove. Every change is simulated first, and extra removals or less than 512 MB of free space need your confirmation.
+- **Ten at a time:** **Select 10 more** marks the next ten new apps in the list you are viewing.
+- **Reconnects itself:** if the link drops, the app reconnects, then carries on downloads and running installs.
 - **Files:** browse, upload, download, delete and create folders. A cut-off or paused download resumes where it stopped, even after restarting the app, and is checked against the device's SHA-256.
 - **Resume during installs:** `apt` on the device continues a cut-off package download, on retry or when you install again. Uploads do not resume.
 - **Tools:** remote screen and keyboard, `.deb` sideload, app list backup and restore.

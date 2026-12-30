@@ -21,6 +21,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.net.URL
@@ -35,6 +36,9 @@ data class Transfer(val id: String, val name: String, val done: Long, val total:
 
 class Connection(val profile: Profile, val ssh: SshSession, val sudo: Sudo, val jobs: JobRunner)
 
+/** Pauses before each attempt to get a lost link back: about half a minute in all, plus connect time. */
+private val RECONNECT_WAITS = listOf(0L, 2_000L, 4_000L, 8_000L, 15_000L)
+
 class DeckModel(app: Application) : AndroidViewModel(app) {
     private val context = getApplication<Application>()
     private val store = ProfileStore(context)
@@ -46,6 +50,13 @@ class DeckModel(app: Application) : AndroidViewModel(app) {
         private set
     var busy by mutableStateOf<String?>(null)
         private set
+    var reconnecting by mutableStateOf(false)
+        private set
+    /** The device the user wants to stay connected to; cleared only when they leave it. */
+    private var wanted: Profile? = null
+    private var reconnectJob: Job? = null
+    /** A download cut off by a lost link, to carry on once it is back. */
+    private var interrupted: Download? = null
     var message by mutableStateOf<String?>(null)
     /** A host key waiting for the user's decision. */
     var hostKeyPrompt by mutableStateOf<Pair<Profile, HostKeyException>?>(null)
@@ -99,8 +110,11 @@ class DeckModel(app: Application) : AndroidViewModel(app) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                message = e.message ?: e.javaClass.simpleName
-                if (connection != null && e is com.jcraft.jsch.JSchException) disconnect()
+                val c = connection
+                if (c != null && !c.ssh.isAlive) {
+                    message = "The connection dropped. Reconnecting; try that again in a moment."
+                    lost(c)
+                } else message = e.message ?: e.javaClass.simpleName
             } finally {
                 busy = null
             }
@@ -122,8 +136,8 @@ class DeckModel(app: Application) : AndroidViewModel(app) {
         store.save(profiles)
     }
 
-    fun connect(p: Profile) = task("Connecting over ${p.transport.label}…") {
-        disconnect()
+    /** Opens an SSH session to [p]. Throws [HostKeyException] if its key is new or has changed. */
+    private suspend fun open(p: Profile): Connection {
         val factory = when (p.transport) {
             Transport.WIFI -> null
             Transport.USB -> usbSockets(context)
@@ -134,34 +148,82 @@ class DeckModel(app: Application) : AndroidViewModel(app) {
             Transport.USB -> USB_HOST
             Transport.BLUETOOTH -> "cardputer"
         }
-        val ssh = try {
-            JschSession.connect(
-                host, if (p.transport == Transport.WIFI) p.port else 22,
-                Credentials(p.user, p.password, p.privateKey, p.passphrase.ifEmpty { null }),
-                p.hostKey.ifEmpty { null }, factory,
-                timeoutMillis = if (p.transport == Transport.BLUETOOTH) 40_000 else 15_000,
-            )
+        val ssh = JschSession.connect(
+            host, if (p.transport == Transport.WIFI) p.port else 22,
+            Credentials(p.user, p.password, p.privateKey, p.passphrase.ifEmpty { null }),
+            p.hostKey.ifEmpty { null }, factory,
+            timeoutMillis = if (p.transport == Transport.BLUETOOTH) 40_000 else 15_000,
+        )
+        val sudo = Sudo(ssh, p.sudoPassword.ifEmpty { p.password })
+        return Connection(p, ssh, sudo, JobRunner(ssh, sudo))
+    }
+
+    fun connect(p: Profile) = task("Connecting over ${p.transport.label}…") {
+        disconnect()
+        val c = try {
+            open(p)
         } catch (e: HostKeyException) {
             hostKeyPrompt = p to e
             return@task
         }
-        val sudo = Sudo(ssh, p.sudoPassword.ifEmpty { p.password })
-        val c = Connection(p, ssh, sudo, JobRunner(ssh, sudo))
         connection = c
+        wanted = p
         refresh(c)
-        path = ssh.home()
-        files = ssh.list(path)
+        path = c.ssh.home()
+        files = c.ssh.list(path)
         // Reattach to work that kept running while the phone was away.
         if (c.jobs.status().state == JobState.RUNNING) follow(c, "Running job")
+        watch(c)
+    }
+
+    private fun watch(c: Connection) {
+        poller?.cancel()
         poller = viewModelScope.launch {
             while (isActive) {
-                delay(if (p.transport == Transport.BLUETOOTH) 30_000 else 10_000)
-                runCatching { stats = ssh.stats() }
-                if (!ssh.isAlive) {
-                    message = "Connection lost"
-                    disconnect()
-                }
+                delay(if (c.profile.transport == Transport.BLUETOOTH) 30_000 else 10_000)
+                runCatching { stats = c.ssh.stats() }
+                if (!c.ssh.isAlive) lost(c)
             }
+        }
+    }
+
+    /** The link to [dead] is gone. Reconnect quietly and leave the screens as they are. */
+    private fun lost(dead: Connection) {
+        if (connection !== dead || reconnectJob?.isActive == true) return
+        val p = profiles.firstOrNull { it.id == dead.profile.id } ?: dead.profile
+        val title = job?.takeIf { it.state == JobState.RUNNING }?.title
+        reconnecting = true
+        closeInBackground(dead.ssh)
+        reconnectJob = viewModelScope.launch {
+            val c = retrying(RECONNECT_WAITS, hopeless = { it is HostKeyException }) { open(p) }
+            reconnecting = false
+            if (c == null) {
+                drop()
+                message = "Connection lost. Come back to the app, or tap the device, to try again."
+                return@launch
+            }
+            poller?.cancel()
+            jobFollower?.cancel()
+            connection = c
+            watch(c)
+            runCatching {
+                refresh(c)
+                files = c.ssh.list(path)
+                if (title != null || c.jobs.status().state == JobState.RUNNING) follow(c, title ?: "Running job")
+            }
+            interrupted?.let { interrupted = null; resume(it) }
+        }
+    }
+
+    /** Called when the app returns to the screen: a link can die unnoticed while the phone sleeps. */
+    fun checkConnection() {
+        val c = connection
+        if (c == null) {
+            val p = wanted ?: return
+            if (busy == null) connect(profiles.firstOrNull { it.id == p.id } ?: return)
+        } else viewModelScope.launch {
+            val answered = withTimeoutOrNull(15_000) { runCatching { c.ssh.exec("true").exit == 0 }.getOrDefault(false) }
+            if (answered != true) lost(c)
         }
     }
 
@@ -172,7 +234,16 @@ class DeckModel(app: Application) : AndroidViewModel(app) {
         connect(pinned)
     }
 
+    /** The user is leaving this device. */
     fun disconnect() {
+        wanted = null
+        interrupted = null
+        drop()
+    }
+
+    private fun drop() {
+        reconnectJob?.cancel()
+        reconnecting = false
         poller?.cancel()
         jobFollower?.cancel()
         transferJob?.cancel() // Keeps the partial file for later.
@@ -289,8 +360,8 @@ class DeckModel(app: Application) : AndroidViewModel(app) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                message = "Lost contact. The job keeps running on the device; reconnect to see it. (${e.message})"
-                disconnect()
+                if (!c.ssh.isAlive) lost(c)
+                else message = "Lost contact with the job. It keeps running on the device. (${e.message})"
             }
         }
     }
@@ -335,7 +406,10 @@ class DeckModel(app: Application) : AndroidViewModel(app) {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                message = "${download.name} stopped: ${e.message}\nWhat arrived is kept. Resume it from the Files tab."
+                if (!c.ssh.isAlive) {
+                    interrupted = download
+                    lost(c)
+                } else message = "${download.name} stopped: ${e.message}\nWhat arrived is kept. Resume it from the Files tab."
             } finally {
                 transfer = null
                 downloads = downloadStore.all()

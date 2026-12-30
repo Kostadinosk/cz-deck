@@ -48,8 +48,12 @@ fun AppsScreen(model: DeckModel) {
             items(categories) { c -> FilterChip(category == c, { category = if (category == c) null else c }, { Text(c) }) }
         }
         if (model.catalogLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
-        if (updates.isNotEmpty()) TextButton({ model.review(updates.map { it.name }, emptyList()) }, Modifier.padding(horizontal = 16.dp)) {
-            Text("Update all (${updates.size})")
+        // Works on what the search and filters currently show, in that order.
+        val fresh = shown.filter { stateOf(it, model.installed) == AppState.AVAILABLE }.map { it.name }
+        val left = fresh.count { it !in model.selected }
+        Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (left > 0) TextButton({ model.selected = nextBatch(fresh, model.selected) }) { Text("Select ${minOf(left, 10)} more") }
+            if (updates.isNotEmpty()) TextButton({ model.review(updates.map { it.name }, emptyList()) }) { Text("Update all (${updates.size})") }
         }
         LazyColumn(Modifier.weight(1f)) {
             items(shown, key = { it.name }) { app ->
