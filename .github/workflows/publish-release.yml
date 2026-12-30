@@ -1,0 +1,18 @@
+# Publishes the release. It runs only when you press "Run workflow" on the Actions tab.
+name: Publish release
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view v1.0 >/dev/null 2>&1; then
+            gh release upload v1.0 dist/cz-deck-1.0.apk --clobber
+          else
+            gh release create v1.0 dist/cz-deck-1.0.apk --target "$GITHUB_SHA" --title "CZ Deck 1.0" --notes "Android companion app for the M5Stack Cardputer Zero. Android 10 or newer. Download the APK below and open it on your phone. Not yet tested on a real phone with a real Cardputer."
+          fi
