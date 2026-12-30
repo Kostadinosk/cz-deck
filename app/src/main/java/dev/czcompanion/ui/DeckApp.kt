@@ -61,6 +61,22 @@ fun DeckApp(model: DeckModel) {
             { model.trustHostKey(profile, e) },
         )
     }
+    model.pendingSetup?.let { setup ->
+        AlertDialog(
+            onDismissRequest = { model.pendingSetup = null },
+            title = { Text("Add repositories too?") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text("The file names these repositories. Each can run anything as root on your Cardputer.")
+                    setup.repos.filter { r -> model.repos.none { it.name == r.name } }.forEach {
+                        Text("${it.name}: ${it.url}" + if (it.trusted) " (UNSIGNED)" else "", color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            },
+            confirmButton = { TextButton({ model.restoreWithRepos(setup) }) { Text("Add and continue") } },
+            dismissButton = { TextButton({ model.install(setup) }) { Text("Skip them") } },
+        )
+    }
     model.plan?.let { PlanDialog(model, it) }
     if (model.jobVisible) model.job?.let { JobDialog(model, it) }
     model.message?.let {

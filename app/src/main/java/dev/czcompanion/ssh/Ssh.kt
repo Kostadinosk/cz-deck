@@ -41,7 +41,8 @@ interface SshSession : Closeable {
     suspend fun stat(path: String): RemoteFile
     /** Appends [path] from byte [offset] to [sink]. [onProgress] gets the total bytes held so far. */
     suspend fun download(path: String, sink: OutputStream, offset: Long = 0, onProgress: (Long) -> Unit = {})
-    suspend fun upload(source: InputStream, path: String)
+    /** With [resume], the bytes [path] already holds are skipped in [source]. */
+    suspend fun upload(source: InputStream, path: String, resume: Boolean = false, onProgress: (Long) -> Unit = {})
     suspend fun makeDir(path: String)
     suspend fun delete(path: String, isDir: Boolean)
     suspend fun home(): String
@@ -206,7 +207,28 @@ class JschSession private constructor(private val session: Session) : SshSession
         }
         job.ensureActive()
     }
-    override suspend fun upload(source: InputStream, path: String) = sftp { it.put(source, literal(path)) }
+    override suspend fun upload(source: InputStream, path: String, resume: Boolean, onProgress: (Long) -> Unit) {
+        val job = currentCoroutineContext().job
+        try {
+            sftp { channel ->
+                var done = 0L
+                val monitor = object : SftpProgressMonitor {
+                    override fun init(op: Int, src: String?, dest: String?, max: Long) = Unit
+                    override fun count(count: Long): Boolean {
+                        done += count
+                        onProgress(done)
+                        return job.isActive
+                    }
+                    override fun end() = Unit
+                }
+                channel.put(source, literal(path), monitor, if (resume) ChannelSftp.RESUME else ChannelSftp.OVERWRITE)
+            }
+        } catch (e: Exception) {
+            job.ensureActive()
+            throw e
+        }
+        job.ensureActive()
+    }
     override suspend fun makeDir(path: String) = sftp { it.mkdir(path) }
     override suspend fun delete(path: String, isDir: Boolean) = sftp { if (isDir) it.rmdir(literal(path)) else it.rm(literal(path)) }
     override suspend fun home(): String = sftp { it.home }

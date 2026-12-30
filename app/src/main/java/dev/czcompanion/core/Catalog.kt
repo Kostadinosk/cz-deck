@@ -21,6 +21,8 @@ data class StoreApp(
     val screenshots: List<String>,
     val permissions: List<String>,
     val author: String,
+    /** Empty for the official Store. */
+    val repo: String = "",
 )
 
 enum class AppState { AVAILABLE, INSTALLED, UPDATE }

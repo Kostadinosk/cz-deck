@@ -21,6 +21,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import androidx.compose.runtime.derivedStateOf
+import dev.czcompanion.UpdateCheck
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -35,6 +37,10 @@ data class JobView(val title: String, val log: String, val state: JobState, val 
 data class Transfer(val id: String, val name: String, val done: Long, val total: Long)
 
 class Connection(val profile: Profile, val ssh: SshSession, val sudo: Sudo, val jobs: JobRunner)
+
+private const val MOVING = "moving"
+/** Of the Batch Store package this app installs. */
+private const val STORE_SHA256 = "2a996d8de1cf6694bdcc7be0026c8e32a5868d7a24d228832a47eb99b3d198ef"
 
 /** Pauses before each attempt to get a lost link back: about half a minute in all, plus connect time. */
 private val RECONNECT_WAITS = listOf(0L, 2_000L, 4_000L, 8_000L, 15_000L)
@@ -68,8 +74,20 @@ class DeckModel(app: Application) : AndroidViewModel(app) {
 
     var mirror by mutableStateOf(Mirror.GLOBAL)
         private set
-    var apps by mutableStateOf(emptyList<StoreApp>())
+    private var storeApps by mutableStateOf(emptyList<StoreApp>())
+    private var repoApps by mutableStateOf(emptyList<StoreApp>())
+    val apps by derivedStateOf { mergeApps(storeApps, repoApps) }
+    var repos by mutableStateOf(emptyList<Repo>())
         private set
+    /** Whether the device has Batch Store, which manages repositories; null until asked. */
+    var hasStore by mutableStateOf<Boolean?>(null)
+        private set
+    /** A setup file that names repositories the device lacks, waiting for the user's approval. */
+    var pendingSetup by mutableStateOf<Setup?>(null)
+    var alerts by mutableStateOf(UpdateCheck.enabled(app))
+        private set
+    /** An upload cut off by a lost link: the file and the folder it was going to. */
+    private var pendingUpload: Pair<Uri, String>? = null
     var catalogLoading by mutableStateOf(false)
         private set
     var selected by mutableStateOf(emptySet<String>())
@@ -212,6 +230,7 @@ class DeckModel(app: Application) : AndroidViewModel(app) {
                 if (title != null || c.jobs.status().state == JobState.RUNNING) follow(c, title ?: "Running job")
             }
             interrupted?.let { interrupted = null; resume(it) }
+            pendingUpload?.let { (uri, dir) -> pendingUpload = null; upload(uri, dir) }
         }
     }
 
@@ -238,6 +257,7 @@ class DeckModel(app: Application) : AndroidViewModel(app) {
     fun disconnect() {
         wanted = null
         interrupted = null
+        pendingUpload = null
         drop()
     }
 
@@ -251,6 +271,10 @@ class DeckModel(app: Application) : AndroidViewModel(app) {
         connection = null
         stats = DeviceStats()
         installed = emptyMap()
+        repos = emptyList()
+        repoApps = emptyList()
+        hasStore = null
+        pendingSetup = null
         files = emptyList()
         job = null
         jobVisible = false
@@ -260,6 +284,16 @@ class DeckModel(app: Application) : AndroidViewModel(app) {
     private suspend fun refresh(c: Connection) {
         stats = c.ssh.stats()
         installed = c.ssh.installedPackages()
+        UpdateCheck.remember(context, installed.mapValues { it.value.version })
+        refreshRepos(c)
+    }
+
+    private suspend fun refreshRepos(c: Connection) {
+        val has = c.ssh.hasBatchStore()
+        val list = if (has) c.ssh.readRepos() else emptyList()
+        repoApps = c.ssh.repoApps(list)
+        repos = list
+        hasStore = has
     }
 
     fun refreshDevice() = task("Refreshing…") { refresh(connected()) }
@@ -278,7 +312,7 @@ class DeckModel(app: Application) : AndroidViewModel(app) {
 
     fun selectMirror(m: Mirror) {
         mirror = m
-        apps = emptyList()
+        storeApps = emptyList()
         loadCatalog(refresh = true)
     }
 
@@ -288,7 +322,7 @@ class DeckModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             try {
                 val cached = withContext(Dispatchers.IO) { runCatching { parseRegistry(cacheFile(m).readText()) }.getOrNull() }
-                if (cached != null && mirror == m) apps = cached
+                if (cached != null && mirror == m) storeApps = cached
                 if (refresh || cached == null) {
                     val fresh = withContext(Dispatchers.IO) {
                         val conn = URL(m.url).openConnection().apply { connectTimeout = 15_000; readTimeout = 30_000 }
@@ -296,7 +330,7 @@ class DeckModel(app: Application) : AndroidViewModel(app) {
                         // Parse before saving, so a bad download never replaces a good cache.
                         parseRegistry(text).also { cacheFile(m).writeText(text) }
                     }
-                    if (mirror == m) apps = fresh
+                    if (mirror == m) storeApps = fresh
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -441,13 +475,88 @@ class DeckModel(app: Application) : AndroidViewModel(app) {
         return name.substringAfterLast('/').takeUnless { it.isBlank() || it == "." || it == ".." } ?: "upload"
     }
 
-    fun upload(uri: Uri) = task("Uploading…") {
-        val c = connected()
+    private fun sizeOf(uri: Uri): Long =
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use {
+            if (it.moveToFirst() && !it.isNull(0)) it.getLong(0) else -1
+        } ?: -1
+
+    /** One transfer at a time, shown with progress. [onDrop] notes what to redo after a reconnect. */
+    private fun move(label: String, total: Long, onDrop: () -> Unit = {}, block: suspend (Connection, (String, Long) -> Unit) -> Unit) {
+        val c = connection ?: return
+        if (transferJob?.isCompleted == false) {
+            message = "Another transfer is running."
+            return
+        }
+        transfer = Transfer(MOVING, label, 0, total)
+        transferJob = viewModelScope.launch {
+            try {
+                block(c) { name, done -> transfer = Transfer(MOVING, name, done, total) }
+                files = c.ssh.list(path)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (!c.ssh.isAlive) {
+                    onDrop()
+                    lost(c)
+                } else message = "$label stopped: ${e.message}"
+            } finally {
+                transfer = null
+            }
+        }
+    }
+
+    fun upload(uri: Uri, dir: String = path) {
         val name = displayName(uri)
-        check(files.none { it.name == name }) { "$name already exists here" }
-        val input = context.contentResolver.openInputStream(uri) ?: error("Can't read that file")
-        input.use { c.ssh.upload(it, child(name)) }
-        files = c.ssh.list(path)
+        val size = sizeOf(uri)
+        move(name, size, { pendingUpload = uri to dir }) { c, progress ->
+            check(c.ssh.list(dir).none { it.name == name }) { "$name already exists here" }
+            val open = { context.contentResolver.openInputStream(uri) ?: error("Can't read that file") }
+            val target = dir.trimEnd('/') + "/" + name
+            // Without a size there is no telling whether a part belongs to this file.
+            if (size < 0) open().use { input -> c.ssh.upload(input, target) { progress(name, it) } }
+            else c.ssh.resumeUpload(LocalFile(name, size, open), target) { progress(name, it) }
+            message = "Uploaded $name"
+        }
+    }
+
+    fun uploadFolder(tree: Uri) {
+        val dir = path
+        move("Folder", 0) { c, progress ->
+            val root = withContext(Dispatchers.IO) { readTree(context, tree) }
+            c.ssh.uploadTree(root, dir, onProgress = progress)
+            message = "Uploaded ${root.name}"
+        }
+    }
+
+    fun downloadFolder(name: String, tree: Uri) {
+        val remote = child(name)
+        move(name, 0) { c, progress ->
+            val writer = withContext(Dispatchers.IO) { treeWriter(context, tree, name) }
+            c.ssh.downloadTree(remote, writer, progress)
+            message = "Saved the folder $name"
+        }
+    }
+
+    // Repositories
+
+    fun installBatchStore() = startJob("Installing Batch Store", installBatchStoreBody(STORE_SHA256))
+
+    fun addRepository(repo: Repo) = task("Adding ${repo.name}…") {
+        val c = connected()
+        c.sudo.addRepo(c.ssh, repo)
+        refreshRepos(c)
+        message = "Added ${repo.name}. Its apps are in the Apps tab."
+    }
+
+    fun removeRepository(name: String) = task("Removing $name…") {
+        val c = connected()
+        c.sudo.removeRepo(c.ssh, name)
+        refreshRepos(c)
+    }
+
+    fun changeAlerts(on: Boolean) {
+        UpdateCheck.setEnabled(context, on)
+        alerts = on
     }
 
     fun newFolder(name: String) = task("Creating folder…") {
@@ -477,25 +586,46 @@ class DeckModel(app: Application) : AndroidViewModel(app) {
         plan = c.ssh.plan(Request(debPaths = listOf(target)))
     }
 
-    fun backup(target: Uri) = task("Saving app list…") {
+    fun backup(target: Uri) = task("Saving setup…") {
         connected()
         check(apps.isNotEmpty()) { "Load the catalog first" }
         val out = context.contentResolver.openOutputStream(target) ?: error("Can't write that file")
-        out.use { it.write(exportProfile(apps, installed).toByteArray()) }
-        message = "App list saved"
+        out.use { it.write(exportSetup(apps, installed, repos).toByteArray()) }
+        message = "Setup saved"
     }
 
     fun restore(source: Uri) {
-        val names = runCatching {
-            context.contentResolver.openInputStream(source)!!.use { parseProfile(it.readBytes().decodeToString()) }
+        val setup = runCatching {
+            context.contentResolver.openInputStream(source)!!.use { parseSetup(it.readBytes().decodeToString()) }
         }.getOrElse { message = "Can't read that file"; return }
+        val new = setup.repos.filter { r -> repos.none { it.name == r.name } }
+        if (new.isNotEmpty() && hasStore == true) pendingSetup = setup else install(setup)
+    }
+
+    /** Adds the file's repositories, which the user has approved, then offers its apps. */
+    fun restoreWithRepos(setup: Setup) {
+        pendingSetup = null
+        task("Adding repositories…") {
+            val c = connected()
+            setup.repos.filter { r -> repos.none { it.name == r.name } }.forEach { c.sudo.addRepo(c.ssh, it) }
+            refreshRepos(c)
+            planSetup(setup)
+        }
+    }
+
+    fun install(setup: Setup) {
+        pendingSetup = null
+        task("Asking the device what will change…") { planSetup(setup) }
+    }
+
+    private suspend fun planSetup(setup: Setup) {
+        val (found, missing) = matchSetup(setup, apps)
         val known = apps.associateBy { it.name }
-        val unknown = names.filter { it !in known }
-        val wanted = names.filter { n -> known[n]?.let { stateOf(it, installed) != AppState.INSTALLED } == true }
-        if (wanted.isEmpty()) message = "Nothing to restore" + if (unknown.isEmpty()) "" else "; ${unknown.size} not in the store"
+        val wanted = found.filter { n -> stateOf(known.getValue(n), installed) != AppState.INSTALLED }
+        if (wanted.isEmpty()) message = "Nothing to restore" + if (missing.isEmpty()) "" else "; ${missing.size} not available"
         else {
-            if (unknown.isNotEmpty()) message = "Not in the store: ${unknown.joinToString()}"
-            review(wanted, emptyList())
+            if (missing.isNotEmpty()) message = "Not available from their source: ${missing.joinToString()}"
+            plan = connected().ssh.plan(Request(wanted, emptyList()))
         }
     }
 

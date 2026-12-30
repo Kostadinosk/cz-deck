@@ -34,6 +34,13 @@ fun FilesScreen(model: DeckModel) {
         if (uri != null && name != null) model.download(name, uri)
     }
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(model::upload) }
+    var savingFolder by remember { mutableStateOf<String?>(null) }
+    val saveFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        val name = savingFolder
+        savingFolder = null
+        if (uri != null && name != null) model.downloadFolder(name, uri)
+    }
+    val pickFolder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { it?.let(model::uploadFolder) }
     val parent = model.path.substringBeforeLast('/').ifEmpty { "/" }
     BackHandler(model.path != "/") { model.open(parent) }
 
@@ -43,15 +50,18 @@ fun FilesScreen(model: DeckModel) {
             Text(model.path, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.StartEllipsis)
             IconButton({ model.open(model.path) }) { Icon(Icons.Default.Refresh, "Refresh") }
             IconButton({ folder = "" }) { Icon(Icons.Default.CreateNewFolder, "New folder") }
-            IconButton({ pick.launch(arrayOf("*/*")) }) { Icon(Icons.Default.UploadFile, "Upload") }
+            IconButton({ pick.launch(arrayOf("*/*")) }) { Icon(Icons.Default.UploadFile, "Upload a file") }
+            IconButton({ pickFolder.launch(null) }) { Icon(Icons.Default.DriveFolderUpload, "Upload a folder") }
         }
         model.transfer?.let { t ->
             Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("${t.name} · ${formatBytes(t.done)} of ${formatBytes(t.total)}", Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    val progress = if (t.total > 0) "${formatBytes(t.done)} of ${formatBytes(t.total)}" else formatBytes(t.done)
+                    Text("${t.name} · $progress", Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                     TextButton({ model.pause() }) { Text("Pause") }
                 }
-                LinearProgressIndicator({ if (t.total > 0) t.done.toFloat() / t.total else 0f }, Modifier.fillMaxWidth())
+                if (t.total > 0) LinearProgressIndicator({ t.done.toFloat() / t.total }, Modifier.fillMaxWidth())
+                else LinearProgressIndicator(Modifier.fillMaxWidth())
             }
         }
         val unfinished = model.downloads.filter { it.deviceId == model.connection?.profile?.id && it.id != model.transfer?.id }
@@ -76,7 +86,12 @@ fun FilesScreen(model: DeckModel) {
                     leadingContent = { Icon(if (f.isDir) Icons.Default.Folder else Icons.AutoMirrored.Filled.InsertDriveFile, null, tint = if (f.isDir) Teal else Cyan) },
                     headlineContent = { Text(f.name) },
                     supportingContent = { if (!f.isDir) Text("${formatBytes(f.size)} · tap to save to phone") },
-                    trailingContent = { IconButton({ deleting = f }) { Icon(Icons.Default.Delete, "Delete") } },
+                    trailingContent = {
+                        Row {
+                            if (f.isDir) IconButton({ savingFolder = f.name; saveFolder.launch(null) }) { Icon(Icons.Default.Download, "Save folder to phone") }
+                            IconButton({ deleting = f }) { Icon(Icons.Default.Delete, "Delete") }
+                        }
+                    },
                 )
             }
         }
