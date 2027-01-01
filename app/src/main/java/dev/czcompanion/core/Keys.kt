@@ -28,6 +28,10 @@ object Keys {
 
     private fun press(code: Int) = listOf("K $code 1", "K $code 0")
 
+    fun down(code: Int): String = "K $code 1\n"
+
+    fun up(code: Int): String = "K $code 0\n"
+
     fun tap(code: Int): String = press(code).joinToString("") { "$it\n" }
 
     /** Command lines for assets/screen.py. Throws before sending anything if a character can't be typed. */

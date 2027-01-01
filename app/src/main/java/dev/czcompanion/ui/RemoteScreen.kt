@@ -27,8 +27,11 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
+
+private const val EXIT_HOLD_MS = 4000L
 
 @Composable
 fun RemoteScreen(model: DeckModel) {
@@ -37,6 +40,8 @@ fun RemoteScreen(model: DeckModel) {
     var text by remember { mutableStateOf("") }
     val keys = remember { Channel<String>(64) }
     val view = LocalView.current
+    val scope = rememberCoroutineScope()
+    var exiting by remember { mutableStateOf(false) }
     DisposableEffect(Unit) {
         view.keepScreenOn = true
         onDispose { view.keepScreenOn = false }
@@ -102,6 +107,23 @@ fun RemoteScreen(model: DeckModel) {
                 Key("Space", Keys.SPACE, Modifier.weight(1f))
                 Key("⌫", Keys.BACKSPACE, Modifier.weight(1f))
             }
+            // The launcher closes an app when Esc is held for about three seconds.
+            OutlinedButton(
+                {
+                    exiting = true
+                    scope.launch {
+                        try {
+                            send(Keys.down(Keys.ESC))
+                            delay(EXIT_HOLD_MS)
+                        } finally {
+                            send(Keys.up(Keys.ESC))
+                            exiting = false
+                        }
+                    }
+                },
+                Modifier.fillMaxWidth(),
+                enabled = !exiting,
+            ) { Text(if (exiting) "Holding Esc…" else "Exit app") }
             OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth(), label = { Text("Type or paste text") }, maxLines = 4)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 fun typeText(enter: Boolean) = runCatching {

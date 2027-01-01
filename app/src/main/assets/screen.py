@@ -57,6 +57,11 @@ def geometry(fb):
 
 def keyboard_loop(path):
     fd = None
+    held = set()
+
+    def send(code, value):
+        os.write(fd, struct.pack("llHHi", 0, 0, 1, code, value) + struct.pack("llHHi", 0, 0, 0, 0, 0))
+
     for line in sys.stdin:
         parts = line.split()
         if len(parts) != 3 or parts[0] != "K":
@@ -66,8 +71,11 @@ def keyboard_loop(path):
             continue
         if fd is None:
             fd = os.open(path, os.O_WRONLY)
-        os.write(fd, struct.pack("llHHi", 0, 0, 1, code, value) + struct.pack("llHHi", 0, 0, 0, 0, 0))
+        send(code, value)
+        held.add(code) if value else held.discard(code)
         time.sleep(0.008)
+    for code in held:  # The link can drop in the middle of a long press.
+        send(code, 0)
     os._exit(0)  # The phone closed the channel.
 
 
