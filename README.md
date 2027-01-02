@@ -103,4 +103,4 @@ The release APK is signed with your local debug key. To install a build made on 
 
 ## Licence
 
-Copyright (C) 2026 Konstantinos Kourtis. All rights reserved.
+Copyright (C) 2027 Konstantinos Kourtis. All rights reserved.

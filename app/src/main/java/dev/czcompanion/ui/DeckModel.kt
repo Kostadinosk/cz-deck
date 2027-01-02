@@ -40,7 +40,7 @@ class Connection(val profile: Profile, val ssh: SshSession, val sudo: Sudo, val 
 
 private const val MOVING = "moving"
 /** Of the Batch Store package this app installs. */
-private const val STORE_SHA256 = "6c98c84248ddf75ac6bbf5fc6cb9855f810998468b303223acde2417066cd7b1"
+private const val STORE_SHA256 = "2a44b486b490c266805c679038328b3d35402317bb561c64f7bba0b78be95a31"
 
 /** Pauses before each attempt to get a lost link back: about half a minute in all, plus connect time. */
 private val RECONNECT_WAITS = listOf(0L, 2_000L, 4_000L, 8_000L, 15_000L)
